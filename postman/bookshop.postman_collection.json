@@ -1,0 +1,76 @@
+{
+  "info": {
+    "name": "Bookshop Bakong KHQR",
+    "description": "Requests for the bookshop API. Bakong is called by the API, not by Postman.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "description": "Database health check.",
+      "item": [
+        {
+          "name": "GET /api/health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('ok and db are true', function () {",
+                  "    pm.expect(body.ok).to.eql(true);",
+                  "    pm.expect(body.db).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "health"]
+            },
+            "description": "Returns ok and db true after PostgreSQL answers SELECT 1."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "description": "Register, login, logout, and the current user.",
+      "item": []
+    },
+    {
+      "name": "Catalog",
+      "description": "Categories and books.",
+      "item": []
+    },
+    {
+      "name": "Cart",
+      "description": "Cart lines for the signed-in customer.",
+      "item": []
+    },
+    {
+      "name": "Checkout",
+      "description": "Create and cancel orders.",
+      "item": []
+    },
+    {
+      "name": "Payment status",
+      "description": "Bakong is called by the API, not by Postman.",
+      "item": []
+    },
+    {
+      "name": "Admin",
+      "description": "Admin catalog, orders, and transaction recheck.",
+      "item": []
+    }
+  ]
+}

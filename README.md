@@ -16,6 +16,10 @@ curl -s http://localhost:8000/api/health
 
 A live database returns `{"ok":true,"db":true}`.
 
+Swagger UI is at `http://localhost:8000/docs`, ReDoc at `http://localhost:8000/redoc`, and the schema at `http://localhost:8000/openapi.json`.
+
+Import `postman/bookshop.postman_collection.json` and `postman/local.postman_environment.json`. The environment has one value, `baseUrl` = `http://localhost:8000`. Blank variable names are in `.env.example`. The order and payment state machine is in the project design notes.
+
 Start the idle worker with the same image:
 
 ```bash
