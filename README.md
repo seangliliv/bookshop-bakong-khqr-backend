@@ -1,4 +1,4 @@
-# bookshop-bakong-khqr-backend setup postmain , api , 
+# bookshop-bakong-khqr-backend setup postmain , api , for document use swagger
 
 Phase 0 skeleton. FastAPI checks PostgreSQL on startup, runs Alembic, and serves a health route. The worker uses the same image, stays up, and does not call Bakong.
 
