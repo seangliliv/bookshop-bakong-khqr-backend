@@ -1,8 +1,10 @@
+import os
 import time
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 from app.config import database_url
 
@@ -18,6 +20,16 @@ def check_db() -> None:
             connection.execute(text("SELECT 1"))
     finally:
         engine.dispose()
+
+
+engine = create_engine(database_url()) if os.environ.get("DATABASE_URL", "").strip() else None
+
+
+def get_db():
+    if engine is None:
+        raise RuntimeError("DATABASE_URL is not set")
+    with Session(engine) as session:
+        yield session
 
 
 def run_migrations() -> None:

@@ -1,3 +1,24 @@
+# Bookshop Bakong KHQR backend
+
+## Supabase PostgreSQL
+
+Set `DATABASE_URL` in `.env` to your Supabase PostgreSQL connection string. Supabase pooler URLs should normally use the `postgresql+psycopg://` SQLAlchemy prefix. Do not commit `.env` or credentials.
+
+Example only (replace with your own values):
+
+```env
+DATABASE_URL=postgresql+psycopg://postgres.PROJECT_REF:PASSWORD@REGION.pooler.supabase.com:6543/postgres
+CORS_ORIGIN=http://localhost:3000
+```
+
+Run the API and migrations with Docker:
+
+```bash
+docker compose up --build api
+```
+
+The API will run migrations, seed the initial catalog on the first `/api/books` request, and expose Swagger at `http://localhost:8000/docs`.
+
 # bookshop-bakong-khqr-backend setup postmain , api , for document use swagger
 
 Phase 0 skeleton. FastAPI checks PostgreSQL on startup, runs Alembic, and serves a health route. The worker uses the same image, stays up, and does not call Bakong.
