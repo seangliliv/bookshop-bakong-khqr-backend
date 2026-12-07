@@ -19,30 +19,12 @@ docker compose up --build api
 
 The API will run migrations, seed the initial catalog on the first `/api/books` request, and expose Swagger at `http://localhost:8000/docs`.
 
-# bookshop-bakong-khqr-backend setup postmain , api , for document use swagger
+## Create a KHQR payment
 
-Phase 0 skeleton. FastAPI checks PostgreSQL on startup, runs Alembic, and serves a health route. The worker uses the same image, stays up, and does not call Bakong.
+Set `PAY_ID_CLIENT` to your `pay_id_client` value and `PAY_SECRET_KEY` to your `pay_secret_key` value in the backend `.env`. Set `STORE_CURRENCY` to the currency expected by your gateway (defaults to `USD`). Never expose the credentials to the frontend or commit `.env`. The gateway URL defaults to `https://pay.camksn.com`; override it with `PAY_GATEWAY_BASE_URL` only when your provider gives you another environment URL.
 
-Copy `.env.example` to `.env` for later local values. Leave secrets out of git. Compose sets `DATABASE_URL` for the `api` and `worker` containers and starts Postgres with local trust authentication.
+`POST /api/payments` accepts a method and book/quantity lines, for example `{"method":"khqr","items":[{"book_id":"the-gate","quantity":1}]}`. The API looks up current prices and stock in the database; it never trusts a client-supplied amount. It signs the exact JSON request body before posting it to `/v1/payments`. The gateway response is returned in `gateway` without assuming the provider's redirect/QR field names.
 
-```bash
-docker compose up db api
-```
+This currently creates a payment only. Do not treat a redirect or QR response as proof of payment: the gateway's callback signature or payment-status verification flow must be added before marking an order as paid. No callback URL is sent until the provider's callback contract is known.
 
-When the API is up:
-
-```bash
-curl -s http://localhost:8000/api/health
-```
-
-A live database returns `{"ok":true,"db":true}`.
-
-Swagger UI is at `http://localhost:8000/docs`, ReDoc at `http://localhost:8000/redoc`, and the schema at `http://localhost:8000/openapi.json`.
-
-Import `postman/bookshop.postman_collection.json` and `postman/local.postman_environment.json`. The environment has one value, `baseUrl` = `http://localhost:8000`. Blank variable names are in `.env.example`. The order and payment state machine is in the project design notes.
-
-Start the idle worker with the same image:
-
-```bash
-docker compose up db api worker
-```
+Swagger UI is at `http://localhost:8000/docs`, ReDoc at `http://localhost:8000/redoc`, and the schema at `http://localhost:8000/openapi.json`. The local PostgreSQL service is available with the `local` profile; the default API configuration expects Supabase via `DATABASE_URL`.

@@ -1,16 +1,18 @@
 import os
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import check_db, get_db, run_migrations
 from app.models import Book, CartLine
+from app.payments import create_khqr_payment
 
 
 class HealthOk(BaseModel):
@@ -121,6 +123,16 @@ class CartUpdate(BaseModel):
     quantity: int
 
 
+class PaymentItem(BaseModel):
+    book_id: str
+    quantity: int = Field(gt=0, le=99)
+
+
+class PaymentCreate(BaseModel):
+    method: Literal["khqr"] = "khqr"
+    items: list[PaymentItem] = Field(min_length=1, max_length=50)
+
+
 @app.get("/api/categories")
 def list_categories(db: Session = Depends(get_db)):
     departments = db.scalars(select(Book.department).distinct().order_by(Book.department)).all()
@@ -159,3 +171,28 @@ def delete_cart_line(book_id: str, x_cart_session: str = Header(alias="X-Cart-Se
     if line:
         db.delete(line)
         db.commit()
+
+
+@app.post("/api/payments", summary="Create a KHQR payment for the current cart")
+def create_payment(
+    payload: PaymentCreate,
+    db: Session = Depends(get_db),
+):
+    total = Decimal("0.00")
+    for item in payload.items:
+        book = db.get(Book, item.book_id)
+        if book is None:
+            raise HTTPException(status_code=409, detail=f"Book {item.book_id} is no longer available")
+        if not book.in_stock:
+            raise HTTPException(status_code=409, detail=f"{book.title} is out of stock")
+        total += Decimal(book.price) * item.quantity
+
+    currency = os.environ.get("STORE_CURRENCY", "USD").strip() or "USD"
+    reference, gateway_result = create_khqr_payment(total, currency)
+    return {
+        "reference": reference,
+        "amount": float(total.quantize(Decimal("0.01"))),
+        "currency": currency.strip().upper(),
+        "method": payload.method,
+        "gateway": gateway_result,
+    }
