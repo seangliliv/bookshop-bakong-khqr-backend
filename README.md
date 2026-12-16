@@ -1,6 +1,6 @@
 # Bookshop Bakong KHQR backend
 
-A FastAPI backend for the Bookshop catalog, cart, and KHQR payment creation flow.
+A FastAPI backend for the Bookshop catalog, cart, customer accounts, and order checkout.
 
 ## 1. Prerequisites
 
@@ -20,8 +20,9 @@ CORS_ORIGIN=http://localhost:3000
 
 PAY_ID_CLIENT=your_pay_id_client
 PAY_SECRET_KEY=your_pay_secret_key
-STORE_CURRENCY=USD
+STORE_CURRENCY=KHR
 PAY_GATEWAY_BASE_URL=https://pay.camksn.com
+ORDER_HOLD_SECONDS=900
 
 FRONTEND_BASE_URL=http://localhost:3000
 AUTH_COOKIE_SECURE=false
@@ -80,8 +81,9 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `CORS_ORIGIN` | No | `http://localhost:3000` | Allowed frontend origin(s), separated by commas |
 | `PAY_ID_CLIENT` | For payments | None | Bakong gateway client ID |
 | `PAY_SECRET_KEY` | For payments | None | Bakong gateway signing secret |
-| `STORE_CURRENCY` | No | `USD` | Three-letter currency code sent to the gateway |
+| `STORE_CURRENCY` | No | `KHR` | Three-letter currency code sent to the gateway |
 | `PAY_GATEWAY_BASE_URL` | No | `https://pay.camksn.com` | Gateway base URL |
+| `ORDER_HOLD_SECONDS` | No | `900` | Inventory reservation duration for pending orders (60–86400 seconds) |
 | `FRONTEND_BASE_URL` | Required for registration | None | Frontend origin used in email verification links |
 | `AUTH_COOKIE_NAME` | No | `bookshop_session` | Name of the customer session cookie |
 | `AUTH_COOKIE_SECURE` | No | `true` | Require HTTPS for the session cookie; use `false` only for local HTTP |
@@ -109,34 +111,54 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `POST` | `/api/auth/login` | Sign in and set an HttpOnly session cookie |
 | `POST` | `/api/auth/logout` | Revoke the current session |
 | `GET` | `/api/auth/me` | Return the signed-in customer |
+| `POST` | `/api/orders` | Create an order and reserve available stock |
+| `GET` | `/api/orders` | List the signed-in customer's orders |
+| `GET` | `/api/orders/{order_id}` | Get one of the signed-in customer's orders |
+| `POST` | `/api/orders/{order_id}/cancel` | Cancel a pending order without a payment request |
+| `POST` | `/api/orders/{order_id}/payment` | Create or retrieve the order's KHQR payment request |
 | `GET` | `/api/cart` | Read cart lines |
 | `PUT` | `/api/cart/{book_id}` | Add or update a cart line |
 | `DELETE` | `/api/cart/{book_id}` | Remove a cart line |
-| `POST` | `/api/payments` | Create a KHQR payment |
 
 Cart operations require an `X-Cart-Session` header.
 Registration requires an SMTP configuration and a frontend verification route at
 `/verify-email` that submits the received token to `/api/auth/verify-email`.
-Login is allowed only after email verification. Payment creation requires a
-verified customer session. The session cookie is HttpOnly; the frontend must send
-requests with credentials enabled. Configure rate limiting for registration,
-verification-email, and login routes at the production edge.
+Login is allowed only after email verification. Order creation and payment
+requests require a verified customer session. The session cookie is HttpOnly;
+the frontend must send requests with credentials enabled. Configure rate
+limiting for registration, verification-email, login, and checkout routes at
+the production edge.
 Cookie-authenticated state-changing requests must include an `Origin` matching
 one of the configured `CORS_ORIGIN` values.
 
-## 6. Create a KHQR payment
+Book prices are stored in KHR. The checkout migration converts the existing USD
+catalog values at the agreed fixed rate of 4,000 KHR per USD and initializes all
+stock counts to zero. Set accurate `stock_quantity` values before enabling
+checkout. New orders reserve the requested quantities for 15 minutes by default;
+set `ORDER_HOLD_SECONDS` to match or exceed the provider's KHQR validity period
+before launch.
+Delivery is Phnom Penh only; orders with a subtotal of 100,000 KHR or less have
+a 6,000 KHR delivery fee, and orders above 100,000 KHR have free delivery.
 
-Send the book IDs and quantities to the API:
+## 6. Create an order and request KHQR
+
+Create the order first; the backend calculates prices, delivery, and totals.
+Do not send client-calculated totals:
 
 ```json
 {
-  "method": "khqr",
   "items": [
     {
       "book_id": "the-gate",
       "quantity": 1
     }
-  ]
+  ],
+  "recipient_name": "Reader",
+  "recipient_phone": "+855 12345678",
+  "delivery_city": "Phnom Penh",
+  "delivery_district": "Doun Penh",
+  "delivery_commune": "Chakto Mukh",
+  "delivery_address": "Street 1"
 }
 ```
 
@@ -147,21 +169,19 @@ curl -c cookies.txt -X POST http://localhost:8000/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"reader@example.com","password":"your-password"}'
 
-curl -b cookies.txt -X POST http://localhost:8000/api/payments \
+curl -b cookies.txt -X POST http://localhost:8000/api/orders \
   -H "Origin: http://localhost:3000" \
   -H "Content-Type: application/json" \
-  -d '{"method":"khqr","items":[{"book_id":"the-gate","quantity":1}]}'
+  -d '{"items":[{"book_id":"the-gate","quantity":1}],"recipient_name":"Reader","recipient_phone":"+855 12345678","delivery_district":"Doun Penh","delivery_commune":"Chakto Mukh","delivery_address":"Street 1"}'
+
+curl -b cookies.txt -X POST http://localhost:8000/api/orders/ORDER_ID/payment \
+  -H "Origin: http://localhost:3000"
 ```
 
-The backend:
-
-1. Loads the current price and stock from PostgreSQL.
-2. Calculates the total in the backend.
-3. Signs the exact JSON request body.
-4. Sends the request to `/v1/payments` on the gateway.
-5. Returns the gateway response under `gateway`.
-
-A successful gateway response does not prove that payment has been completed. Callback signature verification or another payment-status verification flow must be implemented before an order is marked paid.
+The order remains `pending_payment` after a payment request is created. The
+backend does not currently have a callback or provider status-check flow, so a
+gateway response is not proof of payment. Ambiguous gateway failures are marked
+uncertain and are not automatically retried to avoid duplicate payment requests.
 
 ## 7. Optional worker service
 

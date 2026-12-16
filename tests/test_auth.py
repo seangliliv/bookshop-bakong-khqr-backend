@@ -30,6 +30,7 @@ class CustomerAuthTests(unittest.TestCase):
                 "SMTP_STARTTLS": "true",
                 "AUTH_COOKIE_SECURE": "false",
                 "AUTH_COOKIE_SAMESITE": "lax",
+                "CORS_ORIGIN": "http://localhost:3000",
                 "AUTH_SESSION_TTL_SECONDS": "3600",
                 "EMAIL_VERIFICATION_TTL_SECONDS": "86400",
             },
@@ -136,12 +137,19 @@ class CustomerAuthTests(unittest.TestCase):
         )
         self.assertEqual(short_password.status_code, 422)
 
-        payment = self.client.post(
-            "/api/payments",
-            json={"method": "khqr", "items": [{"book_id": "the-gate", "quantity": 1}]},
+        order = self.client.post(
+            "/api/orders",
+            json={
+                "items": [{"book_id": "the-gate", "quantity": 1}],
+                "recipient_name": "Reader",
+                "recipient_phone": "+855 12345678",
+                "delivery_district": "Doun Penh",
+                "delivery_commune": "Chakto Mukh",
+                "delivery_address": "Street 1",
+            },
             headers={"Origin": "http://localhost:3000"},
         )
-        self.assertEqual(payment.status_code, 401)
+        self.assertEqual(order.status_code, 401)
 
         self.register_customer("unverified@example.com")
         login = self.client.post(
@@ -172,9 +180,16 @@ class CustomerAuthTests(unittest.TestCase):
 
         self.client.cookies.set("bookshop_session", raw_token)
         response = self.client.post(
-            "/api/payments",
+            "/api/orders",
             headers={"Origin": "http://localhost:3000"},
-            json={"method": "khqr", "items": [{"book_id": "the-gate", "quantity": 1}]},
+            json={
+                "items": [{"book_id": "the-gate", "quantity": 1}],
+                "recipient_name": "Reader",
+                "recipient_phone": "+855 12345678",
+                "delivery_district": "Doun Penh",
+                "delivery_commune": "Chakto Mukh",
+                "delivery_address": "Street 1",
+            },
         )
         self.assertEqual(response.status_code, 403)
 
