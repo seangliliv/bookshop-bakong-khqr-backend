@@ -28,6 +28,7 @@ def create_khqr_payment(
     amount: Decimal,
     currency: str,
     callback_url: str | None = None,
+    reference: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     client_id = os.environ.get("PAY_ID_CLIENT", "").strip()
     secret = os.environ.get("PAY_SECRET_KEY", "").strip()
@@ -41,12 +42,21 @@ def create_khqr_payment(
     if not re.fullmatch(r"[A-Z]{3}", normalized_currency):
         raise HTTPException(status_code=503, detail="STORE_CURRENCY must be a 3-letter currency code")
 
-    reference = str(uuid4())
+    reference = reference or str(uuid4())
+    rounded_amount = amount.quantize(
+        Decimal("1") if normalized_currency == "KHR" else Decimal("0.01"),
+        rounding=ROUND_HALF_UP,
+    )
+    serialized_amount = (
+        int(rounded_amount)
+        if normalized_currency == "KHR"
+        else float(rounded_amount)
+    )
     body = json.dumps(
         {
             "reference": reference,
             "method": "khqr",
-            "amount": float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+            "amount": serialized_amount,
             "currency": normalized_currency,
             "callback_url": callback_url,
         },

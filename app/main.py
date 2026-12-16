@@ -1,23 +1,18 @@
 import os
 from contextlib import asynccontextmanager
-from decimal import Decimal
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import (
-    require_trusted_origin,
-    require_verified_customer,
-    router as auth_router,
-)
+from app.auth import router as auth_router
 from app.db import check_db, get_db, run_migrations
-from app.models import Book, CartLine, CustomerAccount
-from app.payments import create_khqr_payment
+from app.models import Book, CartLine
+from app.orders import available_stock_by_book_ids, router as orders_router
 
 
 class HealthOk(BaseModel):
@@ -50,25 +45,26 @@ class BookOut(BaseModel):
 
 
 SEED_BOOKS = [
-    ("a-history-of-cambodia", "A History of Cambodia", "David Chandler", "KHMER HISTORY", "Southeast Asian History", 16.5, 19, 4.9, 128, "/covers/history.png", "-13%", "sale", 5, "paperback", ["khmer", "english"]),
-    ("the-gate", "The Gate", "François Bizot", "MEMOIR & HISTORY", "Southeast Asian History", 12, None, 4.8, 94, "/covers/gate.png", "Classic", "classic", 5, "paperback", ["khmer", "english"]),
-    ("building-a-second-brain", "Building a Second Brain", "Tiago Forte", "BUSINESS & SELF", "Business & Leadership", 15, None, 4.7, 210, "/covers/brain.png", "Productivity", "productivity", 4.5, "paperback", ["english"]),
-    ("thinking-fast-and-slow", "Thinking, Fast and Slow", "Daniel Kahneman", "PSYCHOLOGY", "Business & Leadership", 14.5, None, 4.8, 340, "/covers/thinking.png", "Bestseller", "best", 5, "paperback", ["english"]),
-    ("when-clouds-fell", "When Clouds Fell From", "Robert Carmichael", "KHMER HISTORY", "Southeast Asian History", 13.5, None, 4.9, 72, "/covers/clouds.png", None, None, 5, "paperback", ["khmer", "english"]),
-    ("sapiens", "Sapiens: A Brief History", "Yuval Noah Harari", "ANTHROPLOGY", "Literature & Fiction", 18, 22, 4.9, 512, "/covers/sapiens.png", "-18%", "sale", 5, "paperback", ["english"]),
-    ("the-little-prince", "The Little Prince", "Antoine de Saint-Exupéry", "CLASSIC & BILINGUAL", "Literature & Fiction", 8.5, None, 4.8, 88, "/covers/prince.png", "Bilingual KH/EN", "bi", 5, "paperback", ["khmer", "bilingual"]),
-    ("deep-work", "Deep Work", "Cal Newport", "CAREER & FOCUS", "Business & Leadership", 13, None, 4.7, 154, "/covers/deep.png", None, None, 4.5, "cloth", ["english"]),
+    ("a-history-of-cambodia", "A History of Cambodia", "David Chandler", "KHMER HISTORY", "Southeast Asian History", 66000, 76000, 4.9, 128, "/covers/history.png", "-13%", "sale", 5, "paperback", ["khmer", "english"]),
+    ("the-gate", "The Gate", "François Bizot", "MEMOIR & HISTORY", "Southeast Asian History", 48000, None, 4.8, 94, "/covers/gate.png", "Classic", "classic", 5, "paperback", ["khmer", "english"]),
+    ("building-a-second-brain", "Building a Second Brain", "Tiago Forte", "BUSINESS & SELF", "Business & Leadership", 60000, None, 4.7, 210, "/covers/brain.png", "Productivity", "productivity", 4.5, "paperback", ["english"]),
+    ("thinking-fast-and-slow", "Thinking, Fast and Slow", "Daniel Kahneman", "PSYCHOLOGY", "Business & Leadership", 58000, None, 4.8, 340, "/covers/thinking.png", "Bestseller", "best", 5, "paperback", ["english"]),
+    ("when-clouds-fell", "When Clouds Fell From", "Robert Carmichael", "KHMER HISTORY", "Southeast Asian History", 54000, None, 4.9, 72, "/covers/clouds.png", None, None, 5, "paperback", ["khmer", "english"]),
+    ("sapiens", "Sapiens: A Brief History", "Yuval Noah Harari", "ANTHROPLOGY", "Literature & Fiction", 72000, 88000, 4.9, 512, "/covers/sapiens.png", "-18%", "sale", 5, "paperback", ["english"]),
+    ("the-little-prince", "The Little Prince", "Antoine de Saint-Exupéry", "CLASSIC & BILINGUAL", "Literature & Fiction", 34000, None, 4.8, 88, "/covers/prince.png", "Bilingual KH/EN", "bi", 5, "paperback", ["khmer", "bilingual"]),
+    ("deep-work", "Deep Work", "Cal Newport", "CAREER & FOCUS", "Business & Leadership", 52000, None, 4.7, 154, "/covers/deep.png", None, None, 4.5, "cloth", ["english"]),
 ]
 
 
-def to_book_out(book: Book) -> BookOut:
+def to_book_out(book: Book, in_stock: bool | None = None) -> BookOut:
     badge = {"label": book.badge_label, "tone": book.badge_tone or "classic"} if book.badge_label else None
     return BookOut(
         id=book.id, title=book.title, author=book.author, category=book.category,
         department=book.department, price=float(book.price),
         was=float(book.was) if book.was is not None else None,
         rating=float(book.rating), reviews=book.reviews, cover=book.cover,
-        badge=badge, stars=float(book.stars), in_stock=book.in_stock,
+        badge=badge, stars=float(book.stars),
+        in_stock=book.stock_quantity > 0 if in_stock is None else in_stock,
         binding=book.binding, description=book.description,
         languages=book.languages or [],
     )
@@ -89,6 +85,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(auth_router)
+app.include_router(orders_router)
 
 
 @app.get("/api/health", response_model=HealthOk, responses={503: {"model": HealthUnavailable}})
@@ -105,10 +102,14 @@ def list_books(db: Session = Depends(get_db)):
     books = db.scalars(select(Book).order_by(Book.title)).all()
     if not books:
         for seed in SEED_BOOKS:
-            db.add(Book(id=seed[0], title=seed[1], author=seed[2], category=seed[3], department=seed[4], price=seed[5], was=seed[6], rating=seed[7], reviews=seed[8], cover=seed[9], badge_label=seed[10], badge_tone=seed[11], stars=seed[12], binding=seed[13], languages=seed[14], in_stock=True))
+            db.add(Book(id=seed[0], title=seed[1], author=seed[2], category=seed[3], department=seed[4], price=seed[5], was=seed[6], rating=seed[7], reviews=seed[8], cover=seed[9], badge_label=seed[10], badge_tone=seed[11], stars=seed[12], binding=seed[13], languages=seed[14], stock_quantity=0))
         db.commit()
         books = db.scalars(select(Book).order_by(Book.title)).all()
-    return [to_book_out(book) for book in books]
+    available = available_stock_by_book_ids(db, [book.id for book in books])
+    return [
+        to_book_out(book, available.get(book.id, 0) > 0)
+        for book in books
+    ]
 
 
 @app.get("/api/books/{book_id}", response_model=BookOut)
@@ -116,7 +117,8 @@ def get_book(book_id: str, db: Session = Depends(get_db)):
     book = db.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=404, detail="Book not found")
-    return to_book_out(book)
+    available = available_stock_by_book_ids(db, [book_id])
+    return to_book_out(book, available.get(book_id, 0) > 0)
 
 
 class CartLineOut(BaseModel):
@@ -127,16 +129,6 @@ class CartLineOut(BaseModel):
 class CartUpdate(BaseModel):
     book_id: str
     quantity: int
-
-
-class PaymentItem(BaseModel):
-    book_id: str
-    quantity: int = Field(gt=0, le=99)
-
-
-class PaymentCreate(BaseModel):
-    method: Literal["khqr"] = "khqr"
-    items: list[PaymentItem] = Field(min_length=1, max_length=50)
 
 
 @app.get("/api/categories")
@@ -177,30 +169,4 @@ def delete_cart_line(book_id: str, x_cart_session: str = Header(alias="X-Cart-Se
     if line:
         db.delete(line)
         db.commit()
-
-
-@app.post("/api/payments", summary="Create a KHQR payment for the current cart")
-def create_payment(
-    payload: PaymentCreate,
-    db: Session = Depends(get_db),
-    _customer: CustomerAccount = Depends(require_verified_customer),
-    _origin: None = Depends(require_trusted_origin),
-):
-    total = Decimal("0.00")
-    for item in payload.items:
-        book = db.get(Book, item.book_id)
-        if book is None:
-            raise HTTPException(status_code=409, detail=f"Book {item.book_id} is no longer available")
-        if not book.in_stock:
-            raise HTTPException(status_code=409, detail=f"{book.title} is out of stock")
-        total += Decimal(book.price) * item.quantity
-
-    currency = os.environ.get("STORE_CURRENCY", "USD").strip() or "USD"
-    reference, gateway_result = create_khqr_payment(total, currency)
-    return {
-        "reference": reference,
-        "amount": float(total.quantize(Decimal("0.01"))),
-        "currency": currency.strip().upper(),
-        "method": payload.method,
-        "gateway": gateway_result,
-    }
+    return None

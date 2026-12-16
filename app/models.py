@@ -1,6 +1,18 @@
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -19,6 +31,12 @@ class Category(Base):
 
 class Book(Base):
     __tablename__ = "books"
+    __table_args__ = (
+        CheckConstraint("price >= 0", name="ck_books_price_nonnegative"),
+        CheckConstraint(
+            "stock_quantity >= 0", name="ck_books_stock_quantity_nonnegative"
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(120), primary_key=True)
     title: Mapped[str] = mapped_column(String(240))
@@ -33,7 +51,7 @@ class Book(Base):
     badge_label: Mapped[str | None] = mapped_column(String(80), nullable=True)
     badge_tone: Mapped[str | None] = mapped_column(String(40), nullable=True)
     stars: Mapped[float] = mapped_column(Numeric(3, 1), default=5)
-    in_stock: Mapped[bool] = mapped_column(Boolean, default=True)
+    stock_quantity: Mapped[int] = mapped_column(Integer, default=0)
     binding: Mapped[str] = mapped_column(String(40), default="paperback")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     languages: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -83,3 +101,100 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        Index(
+            "ix_orders_status_reservation_expires_at",
+            "status",
+            "reservation_expires_at",
+        ),
+        CheckConstraint("subtotal >= 0", name="ck_orders_subtotal_nonnegative"),
+        CheckConstraint(
+            "delivery_fee >= 0", name="ck_orders_delivery_nonnegative"
+        ),
+        CheckConstraint("total >= 0", name="ck_orders_total_nonnegative"),
+        CheckConstraint(
+            "total = subtotal + delivery_fee", name="ck_orders_total_matches_amounts"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customer_accounts.id"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="pending_payment")
+    currency: Mapped[str] = mapped_column(String(3), default="KHR")
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 0))
+    delivery_fee: Mapped[Decimal] = mapped_column(Numeric(12, 0))
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 0))
+    recipient_name: Mapped[str] = mapped_column(String(120))
+    recipient_phone: Mapped[str] = mapped_column(String(32))
+    delivery_city: Mapped[str] = mapped_column(String(80))
+    delivery_district: Mapped[str] = mapped_column(String(120))
+    delivery_commune: Mapped[str] = mapped_column(String(120))
+    delivery_address: Mapped[str] = mapped_column(String(500))
+    delivery_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reservation_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    items: Mapped[list["OrderItem"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan"
+    )
+    payment_attempt: Mapped["PaymentAttempt | None"] = relationship(
+        back_populates="order", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_order_items_quantity_positive"),
+        CheckConstraint(
+            "unit_price >= 0", name="ck_order_items_price_nonnegative"
+        ),
+        CheckConstraint(
+            "line_total >= 0", name="ck_order_items_total_nonnegative"
+        ),
+        CheckConstraint(
+            "line_total = unit_price * quantity",
+            name="ck_order_items_total_matches_quantity",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), index=True
+    )
+    book_id: Mapped[str] = mapped_column(String(120), index=True)
+    book_title: Mapped[str] = mapped_column(String(240))
+    quantity: Mapped[int] = mapped_column(Integer)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 0))
+    line_total: Mapped[Decimal] = mapped_column(Numeric(12, 0))
+
+    order: Mapped[Order] = relationship(back_populates="items")
+
+
+class PaymentAttempt(Base):
+    __tablename__ = "payment_attempts"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('requesting', 'issued', 'unknown')",
+            name="ck_payment_attempts_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), unique=True
+    )
+    reference: Mapped[str] = mapped_column(String(36), unique=True)
+    status: Mapped[str] = mapped_column(String(24))
+    gateway_response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    order: Mapped[Order] = relationship(back_populates="payment_attempt")
