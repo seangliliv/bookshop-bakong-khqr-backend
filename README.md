@@ -22,9 +22,21 @@ PAY_ID_CLIENT=your_pay_id_client
 PAY_SECRET_KEY=your_pay_secret_key
 STORE_CURRENCY=USD
 PAY_GATEWAY_BASE_URL=https://pay.camksn.com
+
+FRONTEND_BASE_URL=http://localhost:3000
+AUTH_COOKIE_SECURE=false
+SMTP_HOST=your-smtp-host
+SMTP_PORT=587
+SMTP_USERNAME=your-smtp-username
+SMTP_PASSWORD=your-smtp-password
+SMTP_FROM=Bookshop <no-reply@example.com>
+SMTP_STARTTLS=true
 ```
 
 For Supabase pooler connections, use the `postgresql+psycopg://` SQLAlchemy prefix.
+Set `AUTH_COOKIE_SECURE=true` in production. The `false` value above is only for
+local HTTP development. SMTP credentials must be stored as deployment secrets,
+not committed to the repository.
 
 ### Option B: Local PostgreSQL
 
@@ -70,6 +82,18 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `PAY_SECRET_KEY` | For payments | None | Bakong gateway signing secret |
 | `STORE_CURRENCY` | No | `USD` | Three-letter currency code sent to the gateway |
 | `PAY_GATEWAY_BASE_URL` | No | `https://pay.camksn.com` | Gateway base URL |
+| `FRONTEND_BASE_URL` | Required for registration | None | Frontend origin used in email verification links |
+| `AUTH_COOKIE_NAME` | No | `bookshop_session` | Name of the customer session cookie |
+| `AUTH_COOKIE_SECURE` | No | `true` | Require HTTPS for the session cookie; use `false` only for local HTTP |
+| `AUTH_COOKIE_SAMESITE` | No | `lax` | Cookie SameSite policy (`lax`, `strict`, or `none`) |
+| `AUTH_SESSION_TTL_SECONDS` | No | `604800` | Customer session lifetime, up to 90 days |
+| `EMAIL_VERIFICATION_TTL_SECONDS` | No | `86400` | Verification-link lifetime, up to 7 days |
+| `SMTP_HOST` | Required for registration | None | SMTP server hostname |
+| `SMTP_PORT` | No | `587` | SMTP server port |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | None | SMTP credentials; configure both or neither |
+| `SMTP_FROM` | Required for registration | None | Sender address for verification email |
+| `SMTP_USE_SSL` | No | `false` | Use implicit SMTP TLS instead of STARTTLS |
+| `SMTP_STARTTLS` | No | `true` | Require STARTTLS when implicit TLS is not used |
 
 ## 5. API overview
 
@@ -79,12 +103,26 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `GET` | `/api/books` | List books |
 | `GET` | `/api/books/{book_id}` | Get one book |
 | `GET` | `/api/categories` | List departments and book counts |
+| `POST` | `/api/auth/register` | Register a customer and send email verification |
+| `POST` | `/api/auth/verification-email` | Resend an email verification link |
+| `POST` | `/api/auth/verify-email` | Verify an email using its one-time token |
+| `POST` | `/api/auth/login` | Sign in and set an HttpOnly session cookie |
+| `POST` | `/api/auth/logout` | Revoke the current session |
+| `GET` | `/api/auth/me` | Return the signed-in customer |
 | `GET` | `/api/cart` | Read cart lines |
 | `PUT` | `/api/cart/{book_id}` | Add or update a cart line |
 | `DELETE` | `/api/cart/{book_id}` | Remove a cart line |
 | `POST` | `/api/payments` | Create a KHQR payment |
 
 Cart operations require an `X-Cart-Session` header.
+Registration requires an SMTP configuration and a frontend verification route at
+`/verify-email` that submits the received token to `/api/auth/verify-email`.
+Login is allowed only after email verification. Payment creation requires a
+verified customer session. The session cookie is HttpOnly; the frontend must send
+requests with credentials enabled. Configure rate limiting for registration,
+verification-email, and login routes at the production edge.
+Cookie-authenticated state-changing requests must include an `Origin` matching
+one of the configured `CORS_ORIGIN` values.
 
 ## 6. Create a KHQR payment
 
@@ -105,7 +143,12 @@ Send the book IDs and quantities to the API:
 Example request:
 
 ```bash
-curl -X POST http://localhost:8000/api/payments \
+curl -c cookies.txt -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"reader@example.com","password":"your-password"}'
+
+curl -b cookies.txt -X POST http://localhost:8000/api/payments \
+  -H "Origin: http://localhost:3000" \
   -H "Content-Type: application/json" \
   -d '{"method":"khqr","items":[{"book_id":"the-gate","quantity":1}]}'
 ```
@@ -134,4 +177,10 @@ The current worker does not call the payment gateway. It may be omitted because 
 
 ```bash
 docker compose down
+```
+
+## 9. Run tests
+
+```bash
+python -m unittest discover -s tests -v
 ```

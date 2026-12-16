@@ -10,8 +10,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth import (
+    require_trusted_origin,
+    require_verified_customer,
+    router as auth_router,
+)
 from app.db import check_db, get_db, run_migrations
-from app.models import Book, CartLine
+from app.models import Book, CartLine, CustomerAccount
 from app.payments import create_khqr_payment
 
 
@@ -83,6 +88,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
 
 
 @app.get("/api/health", response_model=HealthOk, responses={503: {"model": HealthUnavailable}})
@@ -177,6 +183,8 @@ def delete_cart_line(book_id: str, x_cart_session: str = Header(alias="X-Cart-Se
 def create_payment(
     payload: PaymentCreate,
     db: Session = Depends(get_db),
+    _customer: CustomerAccount = Depends(require_verified_customer),
+    _origin: None = Depends(require_trusted_origin),
 ):
     total = Decimal("0.00")
     for item in payload.items:
