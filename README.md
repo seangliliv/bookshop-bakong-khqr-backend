@@ -15,7 +15,7 @@ Create a `.env` file in this directory.
 ### Option A: Supabase PostgreSQL
 
 ```env
-DATABASE_URL=postgresql+psycopg://postgres.PROJECT_REF:PASSWORD@REGION.pooler.supabase.com:6543/postgres
+DATABASE_URL=postgresql
 CORS_ORIGIN=http://localhost:3000
 
 PAY_ID_CLIENT=your_pay_id_client
@@ -41,7 +41,7 @@ not committed to the repository.
 ### Option B: Local PostgreSQL
 
 ```env
-DATABASE_URL=postgresql+psycopg://bookshop@db:5432/bookshop
+DATABASE_URL=postgresql
 CORS_ORIGIN=http://localhost:3000
 ```
 
