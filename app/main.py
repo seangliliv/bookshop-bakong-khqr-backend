@@ -72,7 +72,8 @@ def to_book_out(book: Book, in_stock: bool | None = None) -> BookOut:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    run_migrations()
+    if os.environ.get("RUN_MIGRATIONS_ON_STARTUP", "true").strip().lower() == "true":
+        run_migrations()
     yield
 
 
