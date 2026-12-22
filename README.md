@@ -105,7 +105,7 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/health` | Check API and database status |
-| `GET` | `/api/books` | List books |
+| `GET` | `/api/books` | List books; optional `department` and `category` filters |
 | `GET` | `/api/books/{book_id}` | Get one book |
 | `GET` | `/api/categories` | List departments and book counts |
 | `POST` | `/api/auth/register` | Register a customer and send email verification |
