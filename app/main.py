@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.auth import router as auth_router
@@ -99,13 +99,21 @@ def health():
 
 
 @app.get("/api/books", response_model=list[BookOut])
-def list_books(db: Session = Depends(get_db)):
-    books = db.scalars(select(Book).order_by(Book.title)).all()
-    if not books:
+def list_books(
+    department: str | None = None,
+    category: str | None = None,
+    db: Session = Depends(get_db),
+):
+    if db.scalar(select(func.count(Book.id))) == 0:
         for seed in SEED_BOOKS:
             db.add(Book(id=seed[0], title=seed[1], author=seed[2], category=seed[3], department=seed[4], price=seed[5], was=seed[6], rating=seed[7], reviews=seed[8], cover=seed[9], badge_label=seed[10], badge_tone=seed[11], stars=seed[12], binding=seed[13], languages=seed[14], stock_quantity=0))
         db.commit()
-        books = db.scalars(select(Book).order_by(Book.title)).all()
+    statement = select(Book)
+    if department:
+        statement = statement.where(Book.department == department)
+    if category:
+        statement = statement.where(Book.category == category)
+    books = db.scalars(statement.order_by(Book.title)).all()
     available = available_stock_by_book_ids(db, [book.id for book in books])
     return [
         to_book_out(book, available.get(book.id, 0) > 0)
@@ -132,10 +140,19 @@ class CartUpdate(BaseModel):
     quantity: int
 
 
-@app.get("/api/categories")
+class CategoryOut(BaseModel):
+    name: str
+    count: int
+
+
+@app.get("/api/categories", response_model=list[CategoryOut])
 def list_categories(db: Session = Depends(get_db)):
-    departments = db.scalars(select(Book.department).distinct().order_by(Book.department)).all()
-    return [{"name": name, "count": db.scalar(select(__import__("sqlalchemy").func.count(Book.id)).where(Book.department == name))} for name in departments]
+    rows = db.execute(
+        select(Book.department, func.count(Book.id))
+        .group_by(Book.department)
+        .order_by(Book.department)
+    ).all()
+    return [{"name": department, "count": count} for department, count in rows]
 
 
 @app.get("/api/cart", response_model=list[CartLineOut])
