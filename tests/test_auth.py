@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db import get_db
 from app.main import app
-from app.models import AuthSession, Base, CustomerAccount
+from app.models import AuthSession, Base, CustomerAccount, PasswordResetToken
 
 
 class CustomerAuthTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class CustomerAuthTests(unittest.TestCase):
         self.environment = patch.dict(
             os.environ,
             {
-                "FRONTEND_BASE_URL": "https://bookshop.example",
+                "FRONTEND_BASE_URL": "http://localhost:3000",
                 "SMTP_HOST": "smtp.example",
                 "SMTP_PORT": "587",
                 "SMTP_FROM": "Bookshop <no-reply@example.com>",
@@ -33,6 +34,9 @@ class CustomerAuthTests(unittest.TestCase):
                 "CORS_ORIGIN": "http://localhost:3000",
                 "AUTH_SESSION_TTL_SECONDS": "3600",
                 "EMAIL_VERIFICATION_TTL_SECONDS": "86400",
+                "PASSWORD_RESET_TTL_SECONDS": "3600",
+                "TELEGRAM_BOT_TOKEN": "test-bot-token",
+                "TELEGRAM_AUTH_MAX_AGE_SECONDS": "86400",
             },
         )
         self.environment.start()
@@ -52,6 +56,8 @@ class CustomerAuthTests(unittest.TestCase):
         self.migrations.start()
         self.email_sender = patch("app.auth._send_verification_email")
         self.mock_send_email = self.email_sender.start()
+        self.reset_email_sender = patch("app.auth._send_password_reset_email")
+        self.mock_reset_email = self.reset_email_sender.start()
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
 
@@ -59,6 +65,7 @@ class CustomerAuthTests(unittest.TestCase):
         self.client_context.__exit__(None, None, None)
         app.dependency_overrides.clear()
         self.mock_send_email.stop()
+        self.mock_reset_email.stop()
         self.migrations.stop()
         self.engine.dispose()
         self.environment.stop()
@@ -216,6 +223,86 @@ class CustomerAuthTests(unittest.TestCase):
             "/api/auth/logout", headers={"Origin": "https://attacker.example"}
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_forgot_and_reset_password(self):
+        self.register_customer("reset@example.com")
+        account = None
+        with Session(self.engine) as session:
+            account = session.scalar(
+                select(CustomerAccount).where(CustomerAccount.email == "reset@example.com")
+            )
+            account.is_email_verified = True
+            session.commit()
+
+        with patch("app.auth.secrets.token_urlsafe", return_value="reset-test-token"):
+            forgot = self.client.post(
+                "/api/auth/forgot-password",
+                json={"email": "reset@example.com"},
+            )
+        self.assertEqual(forgot.status_code, 202)
+        with Session(self.engine) as session:
+            record = session.scalar(select(PasswordResetToken))
+            self.assertIsNotNone(record)
+
+        reset = self.client.post(
+            "/api/auth/reset-password",
+            json={"token": "reset-test-token", "password": "new correct horse battery"},
+        )
+        self.assertEqual(reset.status_code, 200)
+
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": "reset@example.com", "password": "new correct horse battery"},
+        )
+        self.assertEqual(login.status_code, 200)
+
+    def _telegram_payload(self):
+        fields = {
+            "id": 123456789,
+            "first_name": "Reader",
+            "username": "reader",
+            "auth_date": int(datetime.now(timezone.utc).timestamp()),
+        }
+        data_check_string = "\n".join(
+            f"{key}={value}" for key, value in sorted(fields.items())
+        )
+        secret_key = hashlib.sha256(b"test-bot-token").digest()
+        fields["hash"] = hmac.new(
+            secret_key,
+            data_check_string.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        return fields
+
+    def test_telegram_link_and_login(self):
+        self.register_customer("telegram@example.com")
+        with Session(self.engine) as session:
+            account = session.scalar(
+                select(CustomerAccount).where(CustomerAccount.email == "telegram@example.com")
+            )
+            account.is_email_verified = True
+            session.commit()
+
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": "telegram@example.com", "password": "correct horse battery"},
+        )
+        self.assertEqual(login.status_code, 200)
+
+        payload = self._telegram_payload()
+        link = self.client.post(
+            "/api/auth/telegram/link",
+            json=payload,
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(link.status_code, 200)
+
+        telegram_login = self.client.post(
+            "/api/auth/telegram/login",
+            json=payload,
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(telegram_login.status_code, 200)
 
     def test_registration_fails_when_email_delivery_is_not_configured(self):
         with patch.dict(os.environ, {"SMTP_HOST": ""}):

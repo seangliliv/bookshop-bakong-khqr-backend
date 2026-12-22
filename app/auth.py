@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -21,7 +22,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import AuthSession, CustomerAccount, EmailVerificationToken
+from app.models import (
+    AuthSession,
+    CustomerAccount,
+    EmailVerificationToken,
+    PasswordResetToken,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["customer auth"])
@@ -31,6 +37,9 @@ GENERIC_VERIFICATION_MESSAGE = (
     "If the account can be registered, a verification email will be sent."
 )
 GENERIC_RESEND_MESSAGE = "If the account is eligible, a verification email will be sent."
+GENERIC_PASSWORD_RESET_MESSAGE = (
+    "If the account is eligible, a password reset email will be sent."
+)
 
 
 class CredentialsIn(BaseModel):
@@ -44,6 +53,27 @@ class EmailIn(BaseModel):
 
 class VerificationIn(BaseModel):
     token: str
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str
+
+
+class ResetPasswordIn(BaseModel):
+    token: str
+    password: str
+
+
+class TelegramAuthIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    first_name: str
+    last_name: str | None = None
+    username: str | None = None
+    photo_url: str | None = None
+    auth_date: int
+    hash: str
 
 
 class MessageOut(BaseModel):
@@ -232,6 +262,38 @@ def _send_verification_email(email: str, token: str, settings: MailSettings) -> 
         ) from error
 
 
+def _send_password_reset_email(email: str, token: str, settings: MailSettings) -> None:
+    reset_url = f"{settings.frontend_url}/reset-password?token={token}"
+    message = EmailMessage()
+    message["Subject"] = "Reset your Bookshop password"
+    message["From"] = settings.sender
+    message["To"] = email
+    message.set_content(
+        "Reset your Bookshop password by opening this link:\n\n"
+        f"{reset_url}\n\n"
+        "This link expires soon. If you did not request a password reset, ignore this email."
+    )
+    try:
+        context = ssl.create_default_context()
+        smtp_connection = (
+            smtplib.SMTP_SSL(settings.host, settings.port, timeout=10, context=context)
+            if settings.use_ssl
+            else smtplib.SMTP(settings.host, settings.port, timeout=10)
+        )
+        with smtp_connection as smtp:
+            if settings.starttls:
+                smtp.starttls(context=context)
+            if settings.username and settings.password:
+                smtp.login(settings.username, settings.password)
+            smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as error:
+        logger.warning("Password reset email delivery failed: %s", type(error).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to send password reset email",
+        ) from error
+
+
 def _deliver_verification_email(
     db: Session,
     account: CustomerAccount,
@@ -332,6 +394,76 @@ def resend_verification(payload: EmailIn, db: Session = Depends(get_db)):
     return {"message": GENERIC_RESEND_MESSAGE}
 
 
+@router.post(
+    "/forgot-password",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=MessageOut,
+)
+def forgot_password(payload: ForgotPasswordIn, db: Session = Depends(get_db)):
+    settings = _mail_settings()
+    email = _normalize_email(payload.email)
+    account = db.scalar(select(CustomerAccount).where(CustomerAccount.email == email))
+    if account is None:
+        return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
+
+    recent_token = db.scalar(
+        select(PasswordResetToken)
+        .where(
+            PasswordResetToken.customer_id == account.id,
+            PasswordResetToken.created_at > _now() - timedelta(seconds=60),
+        )
+        .limit(1)
+    )
+    if recent_token is not None:
+        return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
+
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.customer_id == account.id))
+    token = secrets.token_urlsafe(32)
+    ttl = _positive_int("PASSWORD_RESET_TTL_SECONDS", 3600, 604800)
+    record = PasswordResetToken(
+        customer_id=account.id,
+        token_hash=_hash_token(token),
+        expires_at=_now() + timedelta(seconds=ttl),
+        created_at=_now(),
+    )
+    db.add(record)
+    db.commit()
+    try:
+        _send_password_reset_email(email, token, settings)
+    except HTTPException:
+        db.delete(record)
+        db.commit()
+        raise
+    return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
+
+
+@router.post("/reset-password", response_model=MessageOut)
+def reset_password(payload: ResetPasswordIn, db: Session = Depends(get_db)):
+    if len(payload.password) < 12 or len(payload.password) > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="Password must be between 12 and 128 characters",
+        )
+    record = db.scalar(
+        select(PasswordResetToken).where(
+            PasswordResetToken.token_hash == _hash_token(payload.token),
+            PasswordResetToken.expires_at > _now(),
+        ).with_for_update()
+    )
+    if record is None:
+        raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+    account = db.get(CustomerAccount, record.customer_id)
+    if account is None:
+        db.delete(record)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+    account.password_hash = password_hasher.hash(payload.password)
+    db.execute(delete(AuthSession).where(AuthSession.customer_id == account.id))
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.customer_id == account.id))
+    db.commit()
+    return {"message": "Password reset successfully."}
+
+
 @router.post("/verify-email", response_model=MessageOut)
 def verify_email(payload: VerificationIn, db: Session = Depends(get_db)):
     if len(payload.token) < 32 or len(payload.token) > 128:
@@ -370,7 +502,6 @@ def login(
     email = _normalize_email(payload.email)
     if len(payload.password) > 128:
         raise HTTPException(status_code=422, detail="Password is too long")
-    cookie_name, secure, same_site, ttl = _cookie_settings()
     account = db.scalar(select(CustomerAccount).where(CustomerAccount.email == email))
 
     if account is None:
@@ -383,6 +514,16 @@ def login(
     if not account.is_email_verified:
         raise HTTPException(status_code=403, detail="Verify your email before signing in")
 
+    _create_customer_session(account, response, db)
+    return _to_customer_out(account)
+
+
+def _create_customer_session(
+    account: CustomerAccount,
+    response: Response,
+    db: Session,
+) -> None:
+    cookie_name, secure, same_site, ttl = _cookie_settings()
     now = _now()
     db.execute(
         delete(AuthSession).where(
@@ -409,7 +550,6 @@ def login(
         samesite=same_site,
         path="/",
     )
-    return _to_customer_out(account)
 
 
 def get_current_customer(
@@ -431,6 +571,91 @@ def get_current_customer(
     if account is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     return account
+
+
+def _verify_telegram_auth(payload: TelegramAuthIn) -> None:
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not bot_token:
+        raise HTTPException(status_code=503, detail="Telegram login is not configured")
+
+    fields = {
+        "id": payload.id,
+        "first_name": payload.first_name,
+        "last_name": payload.last_name,
+        "username": payload.username,
+        "photo_url": payload.photo_url,
+        "auth_date": payload.auth_date,
+    }
+    data_check_string = "\n".join(
+        f"{key}={value}"
+        for key, value in sorted(fields.items())
+        if value is not None
+    )
+    secret_key = hashlib.sha256(bot_token.encode()).digest()
+    expected_hash = hmac.new(
+        secret_key,
+        data_check_string.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected_hash, payload.hash):
+        raise HTTPException(status_code=401, detail="Invalid Telegram authentication")
+
+    max_age = _positive_int("TELEGRAM_AUTH_MAX_AGE_SECONDS", 86400, 604800)
+    if abs(int(_now().timestamp()) - payload.auth_date) > max_age:
+        raise HTTPException(status_code=401, detail="Telegram authentication has expired")
+
+
+@router.post("/telegram/link", response_model=CustomerOut)
+def link_telegram(
+    payload: TelegramAuthIn,
+    account: CustomerAccount = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    _origin: None = Depends(require_trusted_origin),
+):
+    _verify_telegram_auth(payload)
+    existing = db.scalar(
+        select(CustomerAccount).where(CustomerAccount.telegram_id == payload.id)
+    )
+    if existing is not None and existing.id != account.id:
+        raise HTTPException(status_code=409, detail="Telegram account is already linked")
+
+    account.telegram_id = payload.id
+    account.telegram_username = payload.username
+    db.commit()
+    db.refresh(account)
+    return _to_customer_out(account)
+
+
+@router.post("/telegram/unlink", response_model=CustomerOut)
+def unlink_telegram(
+    account: CustomerAccount = Depends(get_current_customer),
+    db: Session = Depends(get_db),
+    _origin: None = Depends(require_trusted_origin),
+):
+    account.telegram_id = None
+    account.telegram_username = None
+    db.commit()
+    db.refresh(account)
+    return _to_customer_out(account)
+
+
+@router.post("/telegram/login", response_model=CustomerOut)
+def telegram_login(
+    payload: TelegramAuthIn,
+    response: Response,
+    db: Session = Depends(get_db),
+    _origin: None = Depends(require_trusted_origin),
+):
+    _verify_telegram_auth(payload)
+    account = db.scalar(
+        select(CustomerAccount).where(CustomerAccount.telegram_id == payload.id)
+    )
+    if account is None:
+        raise HTTPException(status_code=401, detail="Telegram account is not linked")
+    if not account.is_email_verified:
+        raise HTTPException(status_code=403, detail="Verify your email before signing in")
+    _create_customer_session(account, response, db)
+    return _to_customer_out(account)
 
 
 def require_verified_customer(

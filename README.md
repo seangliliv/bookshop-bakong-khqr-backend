@@ -90,6 +90,9 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `AUTH_COOKIE_SAMESITE` | No | `lax` | Cookie SameSite policy (`lax`, `strict`, or `none`) |
 | `AUTH_SESSION_TTL_SECONDS` | No | `604800` | Customer session lifetime, up to 90 days |
 | `EMAIL_VERIFICATION_TTL_SECONDS` | No | `86400` | Verification-link lifetime, up to 7 days |
+| `PASSWORD_RESET_TTL_SECONDS` | No | `3600` | Password-reset link lifetime, up to 7 days |
+| `TELEGRAM_BOT_TOKEN` | Required for Telegram auth | None | Telegram bot token used to verify Login Widget payloads |
+| `TELEGRAM_AUTH_MAX_AGE_SECONDS` | No | `86400` | Maximum accepted Telegram Login Widget age |
 | `SMTP_HOST` | Required for registration | None | SMTP server hostname |
 | `SMTP_PORT` | No | `587` | SMTP server port |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | None | SMTP credentials; configure both or neither |
@@ -108,7 +111,12 @@ Startup migrations run automatically. The initial catalog is added to the databa
 | `POST` | `/api/auth/register` | Register a customer and send email verification |
 | `POST` | `/api/auth/verification-email` | Resend an email verification link |
 | `POST` | `/api/auth/verify-email` | Verify an email using its one-time token |
+| `POST` | `/api/auth/forgot-password` | Request a password reset email |
+| `POST` | `/api/auth/reset-password` | Reset a password using its one-time token |
 | `POST` | `/api/auth/login` | Sign in and set an HttpOnly session cookie |
+| `POST` | `/api/auth/telegram/link` | Link Telegram Login Widget data to the signed-in account |
+| `POST` | `/api/auth/telegram/unlink` | Remove Telegram from the signed-in account |
+| `POST` | `/api/auth/telegram/login` | Sign in using a Telegram account linked to a verified account |
 | `POST` | `/api/auth/logout` | Revoke the current session |
 | `GET` | `/api/auth/me` | Return the signed-in customer |
 | `POST` | `/api/orders` | Create an order and reserve available stock |
